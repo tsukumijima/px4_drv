@@ -315,7 +315,12 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 	$ lsmod | grep -e ^px4_drv
 	px4_drv                81920  0
 
-**何も表示されない場合は、下記のコマンドでカーネルモジュールを明示的にロードしてから、再度上記のコマンドを実行して確認を行ってください。**
+**現在ロードされている px4_drv のバージョンは、下記のコマンドで確認できます。**
+
+	$ cat /sys/module/px4_drv/version
+	0.7.1
+
+**`lsmod` で何も表示されない場合は、下記のコマンドでカーネルモジュールを明示的にロードしてから、再度上記のコマンドを実行して確認を行ってください。**
 
 	$ sudo modprobe px4_drv
 
@@ -323,8 +328,9 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 
 > [!IMPORTANT]  
 > **px4_drv や Linux カーネルの更新後、px4_drv は自動再ロードされない場合があります。**  
-> **px4_drv や Linux カーネルを更新した際は、可能な限りすぐに PC を再起動することを強く推奨します。**   
-> すぐに再起動ができない状況では、必ず `sudo modprobe px4_drv` を実行してください。  
+> **px4_drv や Linux カーネルを更新した際は、可能な限りすぐに PC を再起動することを強く推奨します。**  
+> deb パッケージ更新時の initramfs 自動再生成は標準設定で最新カーネル1版のみが対象です。旧カーネルで起動している環境などで、再起動後も `cat /sys/module/px4_drv/version` が更新前のバージョンのままになっている場合は、`sudo update-initramfs -u -k all` (または対象カーネルを指定して `sudo update-initramfs -u -k <カーネルバージョン>`) を実行してから再度再起動してください。  
+> すぐに再起動ができない状況で既にロード済みのモジュールを入れ替える場合は、録画ソフトウェア・pcscd・コンテナなどデバイスファイルを開いているプロセスをすべて停止した上で `sudo modprobe -r px4_drv && sudo modprobe px4_drv` を実行し、入れ替え後に停止したサービスやコンテナを再開してください (`sudo modprobe px4_drv` だけではロード済みの古いモジュールは置き換わりません)。  
 > (当然ですが、録画予約のある時間帯に px4_drv や Linux カーネルを更新するべきではありません。)
 
 #### 3.2 デバイスファイルの確認
@@ -482,7 +488,7 @@ Possibly identified card (using /usr/share/pcsc/smartcard_list.txt):
   $ sudo udevadm settle
   $ sudo systemctl restart pcscd
   ```
-- **`Card state` が `Card inserted` にならない:** B-CAS カードの向き (裏表) と、奥まで挿し込まれているかを確認してください。
+- **`Card state` が `Card inserted` にならない、または `Card inserted, Unresponsive card` と表示される:** B-CAS カードの向き (裏表・矢印の方向) と、奥まで挿し込まれているかを確認してください。
 - **リーダー名に `[ID: ...]` が入っていない:** カーネルモジュールを読み込み直したときなどに発生します。pcscd を再起動することで解消されます。
 
 それでもカードリーダーが表示されない場合は、`journalctl -u pcscd` で pcscd のログを確認してください。  
@@ -545,7 +551,8 @@ RUN dpkg -i /tmp/px4-drv-pcsc_0.7.1_amd64.deb && rm /tmp/px4-drv-pcsc_0.7.1_amd6
 > [!NOTE]  
 > 全てのチューナー機器が取り外されると、`/dev/px4card` はディレクトリごと消滅します。  
 > `/dev/px4card` だけをコンテナへマウントしてしまうと、USB を抜き差しした後にデバイスファイルがコンテナから見えなくなってしまう可能性があります。  
-> 公式の Docker Compose に従い、`/dev` 全体をマウントしてください。
+> 公式の Docker Compose に従い、`/dev` 全体をマウントしてください。  
+> なお、運用中にチューナー機器を抜き差ししない固定接続の環境であれば、`devices:` に `/dev/px4card/<ID>` を個別に指定する構成でも利用できます (内蔵カードリーダーの権限はデフォルトで `0666` のため、rootless Docker 環境でも追加の udev ルールなしで利用可能です。チューナーを接続したまま旧版から更新して再起動しない場合は、`sudo udevadm trigger --subsystem-match=px4card && sudo udevadm settle` で新しい権限を反映してください)。
 
 ##### ホストの pcscd を使う
 
