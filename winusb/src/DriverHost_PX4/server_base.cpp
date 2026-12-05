@@ -185,6 +185,8 @@ void ServerBase::Worker(HANDLE ready_event) noexcept
 
 			ready_event = NULL;
 
+			// emplace_back の例外時にロック保持中のデストラクタ再入を防ぐため、所有変数はロック外で宣言する
+			std::unique_ptr<Connection> connection;
 			Connection *failed_connection = nullptr;
 			{
 				std::lock_guard<std::mutex> lock(mtx_);
@@ -194,7 +196,7 @@ void ServerBase::Worker(HANDLE ready_event) noexcept
 				}
 
 				/* Worker() は自分自身を削除するため、スレッド開始前に所有権を一覧へ移す */
-				std::unique_ptr<Connection> connection(CreateConnection(pipe));
+				connection.reset(CreateConnection(pipe));
 				auto &stored_connection = conns_.emplace_back(std::move(connection));
 				if (!stored_connection->Start()) {
 					error_ = stored_connection->GetError();

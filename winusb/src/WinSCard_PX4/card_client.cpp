@@ -82,39 +82,51 @@ catch (...) {
 
 bool CardClient::Connect() noexcept try
 {
-	auto pipe = std::make_unique<PipeClient>();
 	PipeClient::PipeClientConfig config = {};
 	config.stream_read = false;
 	config.timeout = 1000;
 
-	if (!pipe->Connect(L"px4_card_pipe", config, nullptr)) {
-		if (!StartDriverHost())
+	bool version_mismatch = false;
+	auto try_connect = [&]() -> bool {
+		auto pipe = std::make_unique<PipeClient>();
+		if (!pipe->Connect(L"px4_card_pipe", config, nullptr))
 			return false;
 
-		/* 起動イベントより実際のカード用パイプを準備完了の判定に使う */
-		const auto deadline = std::chrono::steady_clock::now() +
-			std::chrono::seconds(10);
-		bool is_connected = false;
-		do {
-			std::this_thread::sleep_for(std::chrono::milliseconds(50));
-			if (pipe->Connect(L"px4_card_pipe", config, nullptr)) {
-				is_connected = true;
-				break;
-			}
-		} while (std::chrono::steady_clock::now() < deadline);
-		if (!is_connected)
+		pipe_ = std::move(pipe);
+		card_command::Command command = {};
+		command.code = card_command::Code::GET_VERSION;
+		if (!Call(command)) {
+			pipe_.reset();
 			return false;
-	}
+		}
+		if (command.version != card_command::VERSION) {
+			pipe_.reset();
+			version_mismatch = true;
+			return false;
+		}
+		return true;
+	};
 
-	pipe_ = std::move(pipe);
-	card_command::Command command = {};
-	command.code = card_command::Code::GET_VERSION;
-	if (!Call(command) || command.version != card_command::VERSION) {
-		pipe_.reset();
+	if (try_connect())
+		return true;
+	if (version_mismatch)
 		return false;
-	}
 
-	return true;
+	if (!StartDriverHost())
+		return false;
+
+	/* 起動イベントより実際のカード用パイプとバージョン確認の成功を準備完了の判定に使う */
+	const auto deadline = std::chrono::steady_clock::now() +
+		std::chrono::seconds(10);
+	do {
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		if (try_connect())
+			return true;
+		if (version_mismatch)
+			return false;
+	} while (std::chrono::steady_clock::now() < deadline);
+
+	return false;
 }
 catch (...) {
 	pipe_.reset();
