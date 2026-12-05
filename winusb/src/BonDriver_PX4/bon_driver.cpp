@@ -276,7 +276,7 @@ const BOOL BonDriver::OpenTuner()
 		if (!ResetEvent(quit_event_))
 			throw BonDriverError("BonDriver::OpenTuner: ResetEvent() failed.");
 
-		const auto open_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		std::chrono::steady_clock::time_point retry_deadline;
 		bool has_launched_host = false;
 		bool retried = false;
 
@@ -289,19 +289,25 @@ const BOOL BonDriver::OpenTuner()
 			return (state == WAIT_OBJECT_0);
 		};
 
-		auto get_remaining_pipe_timeout = [&](std::uint32_t &timeout_out) -> bool {
-			auto now = std::chrono::steady_clock::now();
-			if (now >= open_deadline)
-				return false;
-			auto remain_us = std::chrono::duration_cast<std::chrono::microseconds>(open_deadline - now).count();
-			long long remain_ms = (remain_us + 999) / 1000;
-			if (pipe_timeout_ == 0) {
-				// 0 はサーバー既定の 2000ms 待機 (NMPWAIT_USE_DEFAULT_WAIT) を維持し、残余期限を下回るときだけクランプする
-				timeout_out = (remain_ms >= 2000) ? 0U : static_cast<std::uint32_t>(remain_ms);
-			} else {
-				timeout_out = static_cast<std::uint32_t>(
-					(std::min<long long>)(remain_ms, static_cast<long long>(pipe_timeout_)));
+		auto get_pipe_timeout = [&](std::uint32_t &timeout_out, bool allow_after_deadline) -> bool {
+			if (!retried) {
+				// 正常な初回オープンでは従来の PipeConnectTimeout をそのまま適用する
+				timeout_out = pipe_timeout_;
+				return true;
 			}
+			// 再試行時に 0 を渡すと PipeClient 内の再試行で期限管理が効かないため、サーバー既定の 2000ms へ展開する
+			long long configured_ms = (pipe_timeout_ > 0) ? static_cast<long long>(pipe_timeout_) : 2000LL;
+			auto now = std::chrono::steady_clock::now();
+			if (now >= retry_deadline) {
+				if (!allow_after_deadline)
+					return false;
+				// 期限超過後の空きパイプ確認でも無期限待機 (NMPWAIT_WAIT_FOREVER 等) にならないよう有限上限を設ける
+				timeout_out = static_cast<std::uint32_t>((std::min<long long>)(configured_ms, 2000LL));
+				return true;
+			}
+			auto remain_us = std::chrono::duration_cast<std::chrono::microseconds>(retry_deadline - now).count();
+			long long remain_ms = (remain_us + 999) / 1000;
+			timeout_out = static_cast<std::uint32_t>((std::min<long long>)(remain_ms, configured_ms));
 			return true;
 		};
 
@@ -312,18 +318,22 @@ const BOOL BonDriver::OpenTuner()
 				return false;
 
 			auto now = std::chrono::steady_clock::now();
-			if (now >= open_deadline)
+			if (!retried) {
+				// 旧ホスト終了との競合を検出した時点から再接続の 10 秒期限を計測する
+				retry_deadline = now + std::chrono::seconds(10);
+				retried = true;
+			} else if (now >= retry_deadline) {
 				return false;
+			}
 
 			// 旧ホスト終了の途中に当たった接続失敗は、ブロッキング通信を避けてパイプを即座に閉じてから再試行する
 			if (data_pipe_)
 				data_pipe_.reset();
 			ctrl_client_.ClearPipe();
-			retried = true;
 
-			auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(open_deadline - now);
+			auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(retry_deadline - now);
 			std::this_thread::sleep_for((std::min)(std::chrono::milliseconds(50), remain));
-			return (std::chrono::steady_clock::now() < open_deadline);
+			return (std::chrono::steady_clock::now() < retry_deadline);
 		};
 
 		while (true) {
@@ -363,11 +373,14 @@ const BOOL BonDriver::OpenTuner()
 				CloseHandle(pi.hProcess);
 			}
 
-			auto now = std::chrono::steady_clock::now();
-			DWORD wait_ms = 0;
-			if (now < open_deadline) {
-				auto remain_us = std::chrono::duration_cast<std::chrono::microseconds>(open_deadline - now).count();
-				wait_ms = static_cast<DWORD>((remain_us + 999) / 1000);
+			DWORD wait_ms = 10000;
+			if (retried) {
+				auto now = std::chrono::steady_clock::now();
+				wait_ms = 0;
+				if (now < retry_deadline) {
+					auto remain_us = std::chrono::duration_cast<std::chrono::microseconds>(retry_deadline - now).count();
+					wait_ms = static_cast<DWORD>((remain_us + 999) / 1000);
+				}
 			}
 
 			st = WaitForSingleObject(startup_event, wait_ms);
@@ -382,7 +395,7 @@ const BOOL BonDriver::OpenTuner()
 
 			ctrl_pipe_config.stream_read = false;
 
-			if (!get_remaining_pipe_timeout(ctrl_pipe_config.timeout) || !ctrl_pipe->Connect(L"px4_ctrl_pipe", ctrl_pipe_config, nullptr)) {
+			if (!get_pipe_timeout(ctrl_pipe_config.timeout, false) || !ctrl_pipe->Connect(L"px4_ctrl_pipe", ctrl_pipe_config, nullptr)) {
 				if (can_retry_host_shutdown())
 					continue;
 				throw BonDriverError("BonDriver::OpenTuner: control pipe: cannot connect.");
@@ -424,7 +437,8 @@ const BOOL BonDriver::OpenTuner()
 
 			data_pipe_.reset(new px4::PipeClient());
 
-			if (!get_remaining_pipe_timeout(data_pipe_config.timeout) || !data_pipe_->Connect(L"px4_data_pipe", data_pipe_config, nullptr)) {
+			// 受信機オープンまで成功した後は、期限切れだけでデータパイプ接続を省かずに1回は試みる
+			if (!get_pipe_timeout(data_pipe_config.timeout, true) || !data_pipe_->Connect(L"px4_data_pipe", data_pipe_config, nullptr)) {
 				if (can_retry_host_shutdown())
 					continue;
 				throw BonDriverError("BonDriver::OpenTuner: data pipe: cannot connect.");
