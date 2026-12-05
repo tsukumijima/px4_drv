@@ -8,6 +8,8 @@ bool CtrlCmdClient::Open(const px4::command::ReceiverInfo &in, px4::SystemType s
 {
 	px4::command::CtrlOpenCmd open_cmd;
 
+	last_call_pipe_failed_ = false;
+
 	if ((systems & in.systems) == px4::SystemType::UNSPECIFIED)
 		return false;
 
@@ -160,10 +162,19 @@ bool CtrlCmdClient::ReadStats(px4::command::StatSet &stat_set) noexcept
 template <typename T>
 bool CtrlCmdClient::Call(T& cmd) noexcept
 {
-	if (!pipe_)
-		return false;
+	last_call_pipe_failed_ = false;
 
-	return (pipe_->Call(&cmd, sizeof(cmd)) && cmd.status == px4::command::CtrlStatusCode::SUCCEEDED);
+	if (!pipe_) {
+		last_call_pipe_failed_ = true;
+		return false;
+	}
+
+	if (!pipe_->Call(&cmd, sizeof(cmd))) {
+		last_call_pipe_failed_ = true;
+		return false;
+	}
+
+	return (cmd.status == px4::command::CtrlStatusCode::SUCCEEDED);
 }
 
 } // namespace px4

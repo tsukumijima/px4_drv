@@ -31,6 +31,8 @@ public:
 
 	bool Start() noexcept;
 	bool Stop() noexcept;
+	bool BeginShutdownIfIdle() noexcept;
+	void CancelShutdown() noexcept;
 
 	std::size_t GetActiveConnectionCount() const noexcept;
 
@@ -80,6 +82,7 @@ protected:
 	mutable std::mutex mtx_;
 	std::condition_variable cond_;
 	std::deque<std::unique_ptr<Connection>> conns_;
+	bool closing_;
 	HANDLE quit_event_;
 	std::unique_ptr<std::thread> th_;
 };

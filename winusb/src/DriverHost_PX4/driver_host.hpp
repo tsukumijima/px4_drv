@@ -40,6 +40,7 @@ private:
 	px4::ReceiverManager receiver_manager_;
 
 	HANDLE mutex_;
+	HANDLE running_event_;
 	HANDLE startup_event_;
 	std::unique_ptr<px4::DeviceManager> device_manager_;
 	std::unique_ptr<px4::CtrlServer> ctrl_server_;

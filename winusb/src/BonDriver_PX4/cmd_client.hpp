@@ -12,7 +12,7 @@ namespace px4 {
 
 class CtrlCmdClient final {
 public:
-	explicit CtrlCmdClient(px4::PipeClient *pipe = nullptr) noexcept : pipe_(pipe) {}
+	explicit CtrlCmdClient(px4::PipeClient *pipe = nullptr) noexcept : pipe_(pipe), last_call_pipe_failed_(false) {}
 	~CtrlCmdClient() {}
 
 	// cannot copy
@@ -23,9 +23,10 @@ public:
 	CtrlCmdClient(CtrlCmdClient &&) = delete;
 	CtrlCmdClient& operator=(CtrlCmdClient &&) = delete;
 
-	void SetPipe(px4::PipeClient *pipe) noexcept { pipe_.reset(pipe); }
-	void SetPipe(std::unique_ptr<px4::PipeClient> &pipe) noexcept { pipe_ = std::move(pipe); }
-	void ClearPipe() noexcept { pipe_.reset(); }
+	void SetPipe(px4::PipeClient *pipe) noexcept { pipe_.reset(pipe); last_call_pipe_failed_ = false; }
+	void SetPipe(std::unique_ptr<px4::PipeClient> &pipe) noexcept { pipe_ = std::move(pipe); last_call_pipe_failed_ = false; }
+	void ClearPipe() noexcept { pipe_.reset(); last_call_pipe_failed_ = false; }
+	bool LastCallFailedByPipe() const noexcept { return last_call_pipe_failed_; }
 
 	bool Open(const px4::command::ReceiverInfo &in, px4::SystemType systems, px4::command::ReceiverInfo *out) noexcept;
 	bool Close() noexcept;
@@ -43,6 +44,7 @@ private:
 	template <typename T> bool Call(T &cmd) noexcept;
 
 	std::unique_ptr<px4::PipeClient> pipe_;
+	bool last_call_pipe_failed_;
 };
 
 } // namespace px4

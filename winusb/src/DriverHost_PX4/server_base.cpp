@@ -8,6 +8,7 @@ ServerBase::ServerBase(const std::wstring &pipe_name, px4::ReceiverManager &rece
 	: pipe_name_(pipe_name),
 	receiver_manager_(receiver_manager),
 	mtx_(),
+	closing_(false),
 	quit_event_(nullptr)
 {
 	pipe_config_ = { 0 };
@@ -21,6 +22,10 @@ ServerBase::~ServerBase()
 bool ServerBase::Start() noexcept
 {
 	error_.clear();
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
+		closing_ = false;
+	}
 	if (th_) {
 		error_.assign(EINVAL, std::generic_category());
 		return false;
@@ -114,6 +119,24 @@ bool ServerBase::Stop() noexcept
 	return true;
 }
 
+bool ServerBase::BeginShutdownIfIdle() noexcept
+{
+	std::lock_guard<std::mutex> lock(mtx_);
+
+	if (!conns_.empty())
+		return false;
+
+	closing_ = true;
+	return true;
+}
+
+void ServerBase::CancelShutdown() noexcept
+{
+	std::lock_guard<std::mutex> lock(mtx_);
+
+	closing_ = false;
+}
+
 std::size_t ServerBase::GetActiveConnectionCount() const noexcept
 {
 	std::lock_guard<std::mutex> lock(mtx_);
@@ -162,11 +185,16 @@ void ServerBase::Worker(HANDLE ready_event) noexcept
 
 			ready_event = NULL;
 
-			/* Worker() は自分自身を削除するため、スレッド開始前に所有権を一覧へ移す */
-			std::unique_ptr<Connection> connection(CreateConnection(pipe));
 			Connection *failed_connection = nullptr;
 			{
 				std::lock_guard<std::mutex> lock(mtx_);
+				if (closing_) {
+					// アイドル終了の確定後に届いた接続は受理せず切断し、クライアント側の再接続へ委ねる
+					continue;
+				}
+
+				/* Worker() は自分自身を削除するため、スレッド開始前に所有権を一覧へ移す */
+				std::unique_ptr<Connection> connection(CreateConnection(pipe));
 				auto &stored_connection = conns_.emplace_back(std::move(connection));
 				if (!stored_connection->Start()) {
 					error_ = stored_connection->GetError();

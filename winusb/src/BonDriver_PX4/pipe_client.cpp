@@ -2,6 +2,7 @@
 
 #include "pipe_client.hpp"
 
+#include <chrono>
 #include <system_error>
 
 namespace px4 {
@@ -21,11 +22,28 @@ bool PipeClient::Connect(const std::wstring &name, const PipeClientConfig &confi
 {
 	std::wstring path = L"\\\\.\\pipe\\" + name;
 	HANDLE pipe_handle;
+	const auto connect_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(config.timeout);
+	bool first_attempt = true;
 
 	while (true) {
 		DWORD mode;
+		DWORD wait_timeout = config.timeout;
 
-		if (!WaitNamedPipeW(path.c_str(), config.timeout)) {
+		if (config.timeout > 0) {
+			if (first_attempt) {
+				first_attempt = false;
+			} else {
+				auto now = std::chrono::steady_clock::now();
+				if (now >= connect_deadline) {
+					error_.assign(ERROR_SEM_TIMEOUT, std::system_category());
+					return false;
+				}
+				auto remain_us = std::chrono::duration_cast<std::chrono::microseconds>(connect_deadline - now).count();
+				wait_timeout = static_cast<DWORD>((remain_us + 999) / 1000);
+			}
+		}
+
+		if (!WaitNamedPipeW(path.c_str(), wait_timeout)) {
 			error_.assign(GetLastError(), std::system_category());
 			return false;
 		}

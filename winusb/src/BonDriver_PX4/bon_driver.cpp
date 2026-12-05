@@ -1,10 +1,12 @@
 // bon_driver.cpp
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <map>
 #include <stdexcept>
+#include <thread>
 
 #include <windows.h>
 #include <aclapi.h>
@@ -274,83 +276,180 @@ const BOOL BonDriver::OpenTuner()
 		if (!ResetEvent(quit_event_))
 			throw BonDriverError("BonDriver::OpenTuner: ResetEvent() failed.");
 
-		HANDLE startup_event;
-		DWORD st;
+		const auto open_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		bool has_launched_host = false;
+		bool retried = false;
 
-		{
-			SecurityAttributes sa(EVENT_ALL_ACCESS);
-			startup_event = CreateEventW(sa.Get(), TRUE, FALSE, L"Global\\DriverHost_PX4_StartupEvent");
-		}
+		auto is_host_running = []() -> bool {
+			HANDLE running_event = OpenEventW(SYNCHRONIZE, FALSE, L"Global\\DriverHost_PX4_RunningEvent");
+			if (!running_event)
+				return false;
+			DWORD state = WaitForSingleObject(running_event, 0);
+			CloseHandle(running_event);
+			return (state == WAIT_OBJECT_0);
+		};
 
-		if (!startup_event) {
-			throw BonDriverError("BonDriver::OpenTuner: CreateEventW(\"DriverHost_PX4_StartupEvent\") failed.");
-		} else if (GetLastError() != ERROR_ALREADY_EXISTS) {
-			STARTUPINFO si;
-			PROCESS_INFORMATION pi;
+		auto get_remaining_pipe_timeout = [&](std::uint32_t &timeout_out) -> bool {
+			auto now = std::chrono::steady_clock::now();
+			if (now >= open_deadline)
+				return false;
+			auto remain_us = std::chrono::duration_cast<std::chrono::microseconds>(open_deadline - now).count();
+			long long remain_ms = (remain_us + 999) / 1000;
+			if (pipe_timeout_ == 0) {
+				// 0 はサーバー既定の 2000ms 待機 (NMPWAIT_USE_DEFAULT_WAIT) を維持し、残余期限を下回るときだけクランプする
+				timeout_out = (remain_ms >= 2000) ? 0U : static_cast<std::uint32_t>(remain_ms);
+			} else {
+				timeout_out = static_cast<std::uint32_t>(
+					(std::min<long long>)(remain_ms, static_cast<long long>(pipe_timeout_)));
+			}
+			return true;
+		};
 
-			memset(&si, 0, sizeof(si));
-			si.cb = sizeof(si);
-			memset(&pi, 0, sizeof(pi));
+		auto can_retry_host_shutdown = [&]() -> bool {
+			// 自分が起動した新ホストが稼働完了した後の失敗は再試行しない
+			// 一方、別クライアントが古い StartupEvent を握ったまま新ホストが起動途中の間は期限内で待機する
+			if (has_launched_host && is_host_running())
+				return false;
 
-			if (!CreateProcessW(driver_host_path_.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-				CloseHandle(startup_event);
-				throw BonDriverError("BonDriver::OpenTuner: CreateProcessW() failed.");
+			auto now = std::chrono::steady_clock::now();
+			if (now >= open_deadline)
+				return false;
+
+			// 旧ホスト終了の途中に当たった接続失敗は、ブロッキング通信を避けてパイプを即座に閉じてから再試行する
+			if (data_pipe_)
+				data_pipe_.reset();
+			ctrl_client_.ClearPipe();
+			retried = true;
+
+			auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(open_deadline - now);
+			std::this_thread::sleep_for((std::min)(std::chrono::milliseconds(50), remain));
+			return (std::chrono::steady_clock::now() < open_deadline);
+		};
+
+		while (true) {
+			HANDLE startup_event;
+			DWORD st;
+
+			{
+				SecurityAttributes sa(EVENT_ALL_ACCESS);
+				startup_event = CreateEventW(sa.Get(), TRUE, FALSE, L"Global\\DriverHost_PX4_StartupEvent");
 			}
 
-			CloseHandle(pi.hThread);
-			CloseHandle(pi.hProcess);
-		}
-
-		st = WaitForSingleObject(startup_event, 10000);
-		CloseHandle(startup_event);
-
-		if (st != WAIT_OBJECT_0)
-			throw BonDriverError("BonDriver::OpenTuner: WaitForSingleObject() failed.");
-
-		std::unique_ptr<px4::PipeClient> ctrl_pipe(new px4::PipeClient());
-		px4::PipeClient::PipeClientConfig ctrl_pipe_config;
-		px4::command::ReceiverInfo ri_res;
-
-		ctrl_pipe_config.stream_read = false;
-		ctrl_pipe_config.timeout = pipe_timeout_;
-
-		if (!ctrl_pipe->Connect(L"px4_ctrl_pipe", ctrl_pipe_config, nullptr))
-			throw BonDriverError("BonDriver::OpenTuner: control pipe: cannot connect.");
-
-		ctrl_client_.SetPipe(ctrl_pipe);
-
-		try {
-			for (std::size_t i = 0; ; i++) {
-				const px4::command::ReceiverInfo &ri = receivers_.Get(i);
-
-				if (ctrl_client_.Open(ri, systems_, &ri_res))
-					break;
+			if (!startup_event) {
+				throw BonDriverError("BonDriver::OpenTuner: CreateEventW(\"DriverHost_PX4_StartupEvent\") failed.");
 			}
-		} catch (const std::out_of_range &) {
-			throw BonDriverError("BonDriver::OpenTuner: no receivers available.");
+
+			bool should_launch = (GetLastError() != ERROR_ALREADY_EXISTS);
+			if (!should_launch && retried && !has_launched_host && !is_host_running()) {
+				// 他クライアントが旧ホストの StartupEvent を保持していても、稼働中ホストがなければ新ホストを起動する
+				should_launch = true;
+			}
+
+			if (should_launch) {
+				STARTUPINFO si;
+				PROCESS_INFORMATION pi;
+
+				memset(&si, 0, sizeof(si));
+				si.cb = sizeof(si);
+				memset(&pi, 0, sizeof(pi));
+
+				if (!CreateProcessW(driver_host_path_.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+					CloseHandle(startup_event);
+					throw BonDriverError("BonDriver::OpenTuner: CreateProcessW() failed.");
+				}
+
+				has_launched_host = true;
+				CloseHandle(pi.hThread);
+				CloseHandle(pi.hProcess);
+			}
+
+			auto now = std::chrono::steady_clock::now();
+			DWORD wait_ms = 0;
+			if (now < open_deadline) {
+				auto remain_us = std::chrono::duration_cast<std::chrono::microseconds>(open_deadline - now).count();
+				wait_ms = static_cast<DWORD>((remain_us + 999) / 1000);
+			}
+
+			st = WaitForSingleObject(startup_event, wait_ms);
+			CloseHandle(startup_event);
+
+			if (st != WAIT_OBJECT_0)
+				throw BonDriverError("BonDriver::OpenTuner: WaitForSingleObject() failed.");
+
+			std::unique_ptr<px4::PipeClient> ctrl_pipe(new px4::PipeClient());
+			px4::PipeClient::PipeClientConfig ctrl_pipe_config;
+			px4::command::ReceiverInfo ri_res;
+
+			ctrl_pipe_config.stream_read = false;
+
+			if (!get_remaining_pipe_timeout(ctrl_pipe_config.timeout) || !ctrl_pipe->Connect(L"px4_ctrl_pipe", ctrl_pipe_config, nullptr)) {
+				if (can_retry_host_shutdown())
+					continue;
+				throw BonDriverError("BonDriver::OpenTuner: control pipe: cannot connect.");
+			}
+
+			ctrl_client_.SetPipe(ctrl_pipe);
+
+			bool receiver_opened = false;
+			bool ctrl_pipe_failed = false;
+
+			try {
+				for (std::size_t i = 0; ; i++) {
+					const px4::command::ReceiverInfo &ri = receivers_.Get(i);
+
+					if (ctrl_client_.Open(ri, systems_, &ri_res)) {
+						receiver_opened = true;
+						break;
+					}
+					if (ctrl_client_.LastCallFailedByPipe()) {
+						ctrl_pipe_failed = true;
+						break;
+					}
+				}
+			} catch (const std::out_of_range &) {
+			}
+
+			if (!receiver_opened) {
+				if (ctrl_pipe_failed) {
+					if (can_retry_host_shutdown())
+						continue;
+					throw BonDriverError("BonDriver::OpenTuner: control pipe: command failed.");
+				}
+				throw BonDriverError("BonDriver::OpenTuner: no receivers available.");
+			}
+
+			px4::PipeClient::PipeClientConfig data_pipe_config;
+
+			data_pipe_config.stream_read = true;
+
+			data_pipe_.reset(new px4::PipeClient());
+
+			if (!get_remaining_pipe_timeout(data_pipe_config.timeout) || !data_pipe_->Connect(L"px4_data_pipe", data_pipe_config, nullptr)) {
+				if (can_retry_host_shutdown())
+					continue;
+				throw BonDriverError("BonDriver::OpenTuner: data pipe: cannot connect.");
+			}
+
+			px4::command::DataCmd data_cmd;
+			std::size_t ret_size;
+
+			data_cmd.cmd = px4::command::DataCmdCode::SET_DATA_ID;
+			data_cmd.data_id = ri_res.data_id;
+
+			if (!data_pipe_->Write(&data_cmd, sizeof(data_cmd), ret_size)) {
+				if (can_retry_host_shutdown())
+					continue;
+				throw BonDriverError("BonDriver::OpenTuner: command failed.");
+			}
+
+			if (!ctrl_client_.SetCapture(true)) {
+				if (ctrl_client_.LastCallFailedByPipe() && can_retry_host_shutdown())
+					continue;
+				throw BonDriverError("BonDriver::OpenTuner: command failed.");
+			}
+
+			break;
 		}
-
-		px4::PipeClient::PipeClientConfig data_pipe_config;
-
-		data_pipe_config.stream_read = true;
-		data_pipe_config.timeout = pipe_timeout_;
-
-		data_pipe_.reset(new px4::PipeClient());
-
-		if (!data_pipe_->Connect(L"px4_data_pipe", data_pipe_config, nullptr))
-			throw BonDriverError("BonDriver::OpenTuner: data pipe: cannot connect.");
-
-		px4::command::DataCmd data_cmd;
-		std::size_t ret_size;
-
-		data_cmd.cmd = px4::command::DataCmdCode::SET_DATA_ID;
-		data_cmd.data_id = ri_res.data_id;
-
-		if (!data_pipe_->Write(&data_cmd, sizeof(data_cmd), ret_size))
-			throw BonDriverError("BonDriver::OpenTuner: command failed.");
-
-		if (!ctrl_client_.SetCapture(true))
-			throw BonDriverError("BonDriver::OpenTuner: command failed.");
 
 		ioq_->Start();
 
@@ -370,7 +469,7 @@ const BOOL BonDriver::OpenTuner()
 			data_pipe_.reset();
 		}
 
-		ctrl_client_.Close();
+		// サーバー側はパイプ切断時に受信機を解放するため、失敗後の後始末で応答待ちの Close() は送らない
 		ctrl_client_.ClearPipe();
 	}
 
