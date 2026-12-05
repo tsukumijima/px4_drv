@@ -735,6 +735,12 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 		else
 			ret = -ENOSYS;
 
+		/* 復調器が未ロックを確定して -ECANCELED を返した場合は、通信成功・未ロックとして扱う */
+		if (ret == -ECANCELED) {
+			locked = false;
+			ret = 0;
+		}
+
 		if (ret)
 			break;
 
