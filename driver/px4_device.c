@@ -834,7 +834,8 @@ static int px4_chrdev_read_tmcc_tsid_list_s(struct ptx_chrdev *chrdev,
 		ret = tc90522_tmcc_get_tsid_s(&chrdev4->tc90522, i, &tsid);
 		if (ret)
 			return ret;
-		if (!tsid)
+		/* ARIB STD-B20 では未割当の相対 TS 番号に 0xffff が格納されるため除外する */
+		if (!tsid || tsid == 0xffff)
 			continue;
 		list->tsid[list->num++] = tsid;
 	}
