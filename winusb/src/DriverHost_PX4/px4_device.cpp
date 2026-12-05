@@ -14,6 +14,9 @@
 
 namespace px4 {
 
+/* 初期化のときにループスルーを持つ R850 を合わせる周波数 (kHz、UHF 13ch) */
+constexpr std::uint32_t PX4_DEVICE_R850_PRIME_FREQ = 473143U;
+
 struct Px4MultiDeviceModeParam final {
 	Px4MultiDeviceMode mode;
 	const wchar_t str[8];
@@ -1072,6 +1075,26 @@ int Px4Device::Px4Receiver::Init(bool sleep)
 		if (ret) {
 			dev_err(&parent_.dev_, "px4::Px4Device::Px4Receiver::Init(%u): r850_init() failed. (ret: %d)\n", index_, ret);
 			break;
+		}
+
+		/*
+		 * ループスルーを持つ R850 (T0) は、初期化後の初回選局でレジスタが書き換わる間に
+		 * 下流の T1 の受信を乱すことがあるため、T1 が受信していない初期化時点で一度設定を書き込む
+		 */
+		if (r850_.config.loop_through) {
+			r850_system_config sys;
+
+			sys.system = R850_SYSTEM_ISDB_T;
+			sys.bandwidth = R850_BANDWIDTH_6M;
+			sys.if_freq = 4063;
+
+			ret = r850_set_system(&r850_, &sys);
+			if (!ret)
+				ret = r850_set_frequency(&r850_, PX4_DEVICE_R850_PRIME_FREQ);
+			if (ret) {
+				dev_err(&parent_.dev_, "px4::Px4Device::Px4Receiver::Init(%u): priming r850 failed. (ret: %d)\n", index_, ret);
+				break;
+			}
 		}
 
 		if (sleep) {
