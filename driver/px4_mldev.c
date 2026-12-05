@@ -239,6 +239,8 @@ int px4_mldev_set_power(struct px4_mldev *mldev, struct px4_device *px4,
 	int ret = 0;
 	unsigned int dev_id = px4->serial.dev_id - 1;
 	unsigned int other_dev_id = (dev_id) ? 0 : 1;
+	bool was_idle = false;
+	bool self_powered_now = false;
 
 	if (dev_id > 1 || chrdev_id > 3)
 		return -EINVAL;
@@ -270,6 +272,7 @@ int px4_mldev_set_power(struct px4_mldev *mldev, struct px4_device *px4,
 		mldev->chrdev_state[dev_id][chrdev_id] = false;
 
 	if (!px4_mldev_get_chrdev_status(mldev, dev_id)) {
+		was_idle = true;
 		if (mldev->power_state[dev_id] != state &&
 		    (state || (!mldev->card_state[dev_id] &&
 			       !px4_mldev_is_power_interlocking_required(mldev, other_dev_id)))) {
@@ -279,10 +282,9 @@ int px4_mldev_set_power(struct px4_mldev *mldev, struct px4_device *px4,
 				goto exit;
 
 			mldev->power_state[dev_id] = state;
+			if (state)
+				self_powered_now = true;
 		}
-
-		if (state && first)
-			*first = true;
 	}
 
 	if (state)
@@ -300,10 +302,24 @@ int px4_mldev_set_power(struct px4_mldev *mldev, struct px4_device *px4,
 		    (state || !px4_mldev_has_power_user(mldev, other_dev_id))) {
 			ret = mldev->backend_set_power(mldev->dev[other_dev_id],
 						       state);
+			if (ret && state) {
+				/* 相方の電源投入に失敗した場合は今回の受信機要求を取り消し、今回新たに投入した自側電源だけ戻す */
+				mldev->chrdev_state[dev_id][chrdev_id] = false;
+				if (self_powered_now &&
+				    !mldev->card_state[dev_id] &&
+				    !px4_mldev_is_power_interlocking_required(mldev, other_dev_id)) {
+					mldev->backend_set_power(mldev->dev[dev_id], false);
+					mldev->power_state[dev_id] = false;
+				}
+				goto exit;
+			}
 			if (!ret || !state)
 				mldev->power_state[other_dev_id] = state;
 		}
 	}
+
+	if (state && first && was_idle)
+		*first = true;
 
 exit:
 	mutex_unlock(&mldev->lock);
