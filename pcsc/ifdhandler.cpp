@@ -124,7 +124,7 @@ extern "C" RESPONSECODE IFDHCreateChannelByName(DWORD Lun, LPSTR DeviceName)
 			}
 			/*
 			 * pcscd への USB の接続通知は、カーネルがカードデバイスを登録し終える前に届くことがある
-			 * 登録の直後は root の 0600 で作られ、udev が pcscd グループの 0660 に直すまで、root 以外の pcscd は開けない
+			 * 登録の直後は root の 0600 で作られ、udev が 0666 に直すまで、root 以外の pcscd は開けない
 			 */
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		} while (retry_power_on || std::chrono::steady_clock::now() < deadline);
