@@ -2054,8 +2054,6 @@ int r850_init(struct r850_tuner *t)
 	int ret = 0, i;
 	u8 regs[R850_NUM_REGS];
 
-	mutex_init(&t->priv.lock);
-
 	t->priv.init = false;
 
 	t->priv.chip = 0;
@@ -2106,6 +2104,8 @@ int r850_init(struct r850_tuner *t)
 
 	r850_init_regs(t);
 
+	/* 失敗時に未破棄のロックを残さないよう、初期化の成否が確定してからロックを確保する */
+	mutex_init(&t->priv.lock);
 	t->priv.init = true;
 
 	return ret;

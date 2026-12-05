@@ -302,8 +302,6 @@ int rt710_init(struct rt710_tuner *t)
 	int ret = 0;
 	u8 tmp;
 
-	mutex_init(&t->priv.lock);
-
 	t->priv.init = false;
 	t->priv.freq = 0;
 
@@ -318,6 +316,8 @@ int rt710_init(struct rt710_tuner *t)
 	t->priv.chip = ((tmp & 0xf0) == 0x70) ? RT710_CHIP_TYPE_RT710
 					      : RT710_CHIP_TYPE_RT720;
 
+	/* 失敗時に未破棄のロックを残さないよう、初期化の成否が確定してからロックを確保する */
+	mutex_init(&t->priv.lock);
 	t->priv.init = true;
 
 	return 0;
