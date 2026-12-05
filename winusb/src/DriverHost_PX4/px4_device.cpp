@@ -1110,8 +1110,24 @@ int Px4Device::Px4Receiver::Init(bool sleep)
 		break;
 	}
 
-	if (!ret)
+	if (!ret) {
 		init_.store(true);
+	} else {
+		switch (system_) {
+		case px4::SystemType::ISDB_T:
+			r850_term(&r850_);
+			break;
+
+		case px4::SystemType::ISDB_S:
+			rt710_term(&rt710_);
+			break;
+
+		default:
+			break;
+		}
+
+		tc90522_term(&tc90522_);
+	}
 
 	return ret;
 }
@@ -1312,6 +1328,13 @@ int Px4Device::Px4Receiver::Open()
 	return ret;
 
 fail:
+	if (!parent_.open_count_) {
+		for (int i = 0; i < 4; i++) {
+			if (parent_.receivers_[i])
+				parent_.receivers_[i]->Term();
+		}
+	}
+
 	if (parent_.mldev_)
 		parent_.mldev_->SetPower(parent_, index_, false, nullptr);
 	else if (!parent_.open_count_ && !parent_.card_open_)
