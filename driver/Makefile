@@ -3,7 +3,7 @@
 KVER := $(shell uname -r)
 KDIR := /lib/modules/$(KVER)/build
 PWD := $(shell pwd)
-INSTALL_DIR := /lib/modules/$(KVER)/misc
+INSTALL_DIR ?= /lib/modules/$(KVER)/misc
 VERBOSE := 0
 
 cmd_prefix := @
@@ -56,26 +56,33 @@ install:
 	$(cmd_prefix)depmod -a $(KVER)
 	$(cmd_prefix)modprobe px4_drv
 
-# カーネル更新で残った旧バージョンのモジュールも含め、全カーネルから削除する
-# モジュール削除によって空になったディレクトリもあわせて削除する
+# 既定の配置先ではカーネル更新で残った旧バージョンのモジュールも含めて全カーネルから削除し、
+# INSTALL_DIR が明示された場合は指定された配置先だけを対象にする
 uninstall:
 	$(cmd_prefix)if [ `grep -e '^px4_drv' /proc/modules | wc -l` -ne 0 ]; then \
 	modprobe -r px4_drv; \
 	fi
+ifeq ($(origin INSTALL_DIR),file)
 	$(cmd_prefix)for dir in /lib/modules/*/misc; do \
-	if [ -f $$dir/px4_drv.ko ]; then \
-	rm -fv $$dir/px4_drv.ko; \
+	if [ -f "$$dir/px4_drv.ko" ]; then \
+	rm -fv "$$dir/px4_drv.ko"; \
 	kver=$${dir%/misc}; \
 	kver=$${kver##*/}; \
-	rmdir --ignore-fail-on-non-empty $$dir /lib/modules/$$kver; \
-	if [ -d /lib/modules/$$kver/kernel ]; then \
-	depmod -a $$kver; \
+	rmdir --ignore-fail-on-non-empty "$$dir" "/lib/modules/$$kver"; \
+	if [ -d "/lib/modules/$$kver/kernel" ]; then \
+	depmod -a "$$kver"; \
 	fi; \
 	fi; \
 	done
 	$(cmd_prefix)if [ `find /lib/modules/ -name 'px4_drv.ko*' | wc -l` -eq 0 ]; then \
 	rm -fv /etc/udev/rules.d/90-px4.rules /etc/udev/rules.d/99-px4video.rules; \
 	fi
+else
+	$(cmd_prefix)if [ -f "$(INSTALL_DIR)/px4_drv.ko" ]; then \
+	rm -fv "$(INSTALL_DIR)/px4_drv.ko"; \
+	rmdir --ignore-fail-on-non-empty "$(INSTALL_DIR)"; \
+	fi
+endif
 
 FORCE:
 

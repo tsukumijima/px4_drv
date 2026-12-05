@@ -40,3 +40,4 @@ sed -i -e "s/px4-drv-pcsc_[0-9]\+\.[0-9]\+\.[0-9]\+_\(amd64\|arm64\)\.deb/px4-dr
 sed -i -e "s/releases\/download\/v[0-9]\+\.[0-9]\+\.[0-9]\+/releases\/download\/v${version}/g" README.md
 sed -i -e "s/px4_drv-[0-9]\+\.[0-9]\+\.[0-9]\+/px4_drv-${version}/g" README.md
 sed -i -e "s/px4_drv\/[0-9]\+\.[0-9]\+\.[0-9]\+/px4_drv\/${version}/g" README.md
+sed -i -e "/^\t\\\$ cat \/sys\/module\/px4_drv\/version$/{n;s/^\t[0-9]\+\.[0-9]\+\.[0-9]\+$/\t${version}/;}" README.md

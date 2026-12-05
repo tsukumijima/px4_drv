@@ -47,9 +47,14 @@ install: all
 # USBDROPDIR には他の IFD ハンドラーも配置されるため、install で作成したファイルとバンドルのディレクトリだけを削除する
 uninstall:
 	test -n "$(USBDROPDIR)"
-	rm -f $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Linux/libifd-px4.so $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Info.plist
-	if [ -d $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle ]; then \
-	rmdir $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Linux $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents $(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle; \
-	fi
+	rm -f "$(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Linux/libifd-px4.so" "$(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Info.plist"
+	for dir in \
+		"$(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents/Linux" \
+		"$(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle/Contents" \
+		"$(DESTDIR)$(USBDROPDIR)/ifd-px4.bundle"; do \
+		if [ -d "$$dir" ]; then \
+			rmdir --ignore-fail-on-non-empty "$$dir" || exit $$?; \
+		fi; \
+	done
 
 .PHONY: all check install integration-build uninstall
